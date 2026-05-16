@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Pomodoro Timer</title>
+<style>
+  :root {
+    --bg: #1e1e2e;
+    --surface: #313244;
+    --text: #cdd6f4;
+    --subtext: #6c7086;
+    --green: #a6e3a1;
+    --red: #f38ba8;
+    --blue: #89b4fa;
+    --peach: #fab387;
+    --overlay: #45475a;
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Segoe UI', system-ui, sans-serif;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    height: 100vh;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  .app {
+    text-align: center;
+    width: 340px;
+  }
+
+  h1 {
+    font-size: 22px;
+    font-weight: 600;
+    margin-bottom: 6px;
+    letter-spacing: 0.5px;
+  }
+
+  .status {
+    font-size: 14px;
+    font-weight: 500;
+    margin-bottom: 16px;
+    transition: color 0.3s;
+  }
+  .status.focus { color: var(--green); }
+  .status.break { color: var(--blue); }
+  .status.long  { color: var(--peach); }
+
+  .ring-wrap {
+    position: relative;
+    width: 260px;
+    height: 260px;
+    margin: 0 auto 18px;
+  }
+
+  canvas {
+    display: block;
+    width: 260px;
+    height: 260px;
+  }
+
+  .time-text {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 52px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    font-family: 'Segoe UI', 'Consolas', monospace;
+    letter-spacing: 2px;
+    pointer-events: none;
+    transition: color 0.3s;
+  }
+  .time-text.focus { color: var(--green); }
+  .time-text.break { color: var(--blue); }
+  .time-text.long  { color: var(--peach); }
+
+  .buttons {
+    display: flex;
+    gap: 10px;
+    justify-content: center;
+    margin-bottom: 16px;
+  }
+
+  button {
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 500;
+    padding: 10px 22px;
+    border: none;
+    border-radius: 8px;
+    cursor: pointer;
+    transition: background 0.15s, transform 0.1s;
+    letter-spacing: 0.3px;
+  }
+  button:active { transform: scale(0.96); }
+
+  .btn-start {
+    background: var(--green);
+    color: var(--bg);
+    min-width: 90px;
+  }
+  .btn-start:hover { background: #94d89a; }
+  .btn-start.pause {
+    background: var(--red);
+    color: var(--bg);
+  }
+  .btn-start.pause:hover { background: #eba0ac; }
+
+  .btn-reset {
+    background: var(--overlay);
+    color: var(--text);
+  }
+  .btn-reset:hover { background: #585b70; }
+
+  .btn-skip {
+    background: var(--overlay);
+    color: var(--text);
+  }
+  .btn-skip:hover { background: #585b70; }
+
+  .info {
+    display: flex;
+    justify-content: center;
+    gap: 24px;
+    font-size: 12px;
+    color: var(--subtext);
+  }
+
+  .info span { white-space: nowrap; }
+
+  .pin-label {
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .pin-label input { accent-color: var(--green); }
+
+  .history {
+    margin-top: 22px;
+    display: flex;
+    gap: 6px;
+    justify-content: center;
+    flex-wrap: wrap;
+    min-height: 18px;
+  }
+  .history .dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--surface);
+  }
+  .history .dot.done { background: var(--green); }
+</style>
+</head>
+<body>
+
+<div class="app">
+  <h1>Pomodoro</h1>
+  <div class="status focus" id="status">Focus</div>
+
+  <div class="ring-wrap">
+    <canvas id="ring" width="520" height="520"></canvas>
+    <div class="time-text focus" id="timer">25:00</div>
+  </div>
+
+  <div class="buttons">
+    <button class="btn-start" id="btnStart" onclick="toggle()">Start</button>
+    <button class="btn-reset" onclick="reset()">Reset</button>
+    <button class="btn-skip" onclick="skip()">Skip</button>
+  </div>
+
+  <div class="info">
+    <span>Session: <b id="sessionCount">0</b></span>
+    <span id="cycleText">1 / 4</span>
+    <label class="pin-label">
+      <input type="checkbox" id="pinCb" checked onchange="togglePin()"> Pin
+    </label>
+  </div>
+
+  <div class="history" id="history"></div>
+</div>
+
+<script>
+const WORK = 25 * 60;
+const SHORT = 5 * 60;
+const LONG = 15 * 60;
+const PER_BLOCK = 4;
+
+let remaining = WORK;
+let running = false;
+let working = true;
+let sessions = 0;
+let timerId = null;
+
+const ring = document.getElementById('ring');
+const ctx = ring.getContext('2d');
+const size = 520;
+const cx = size / 2, cy = size / 2;
+const radius = 226;
+const lineW = 18;
+
+// ── audio ──
+const actx = new (window.AudioContext || window.webkitAudioContext)();
+
+function beep(freq, duration) {
+  const osc = actx.createOscillator();
+  const gain = actx.createGain();
+  osc.type = 'sine';
+  osc.frequency.value = freq;
+  gain.gain.value = 0.15;
+  gain.gain.exponentialRampToValueAtTime(0.001, actx.currentTime + duration);
+  osc.connect(gain).connect(actx.destination);
+  osc.start();
+  osc.stop(actx.currentTime + duration);
+}
+
+function playSound() {
+  const notes = [880, 660, 440];
+  notes.forEach((f, i) => setTimeout(() => beep(f, 0.18), i * 180));
+}
+
+function drawRing(fraction, color) {
+  ctx.clearRect(0, 0, size, size);
+
+  // bg ring
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, 2 * Math.PI);
+  ctx.strokeStyle = '#313244';
+  ctx.lineWidth = lineW;
+  ctx.lineCap = 'round';
+  ctx.stroke();
+
+  // progress
+  if (fraction > 0.001) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * fraction);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lineW;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+  }
+}
+
+function updateUI() {
+  const m = Math.floor(remaining / 60);
+  const s = remaining % 60;
+  document.getElementById('timer').textContent =
+    String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+
+  let total = working ? WORK : (sessions % PER_BLOCK === 0 ? LONG : SHORT);
+  let fraction = total > 0 ? remaining / total : 0;
+
+  let color, cls;
+  if (working) {
+    color = '#a6e3a1'; cls = 'focus';
+  } else if (sessions % PER_BLOCK === 0 && !working) {
+    color = '#fab387'; cls = 'long';
+  } else {
+    color = '#89b4fa'; cls = 'break';
+  }
+
+  drawRing(fraction, color);
+
+  const status = document.getElementById('status');
+  status.className = 'status ' + cls;
+  status.textContent = working ? 'Focus' : (cls === 'long' ? 'Long Break' : 'Break');
+
+  const tt = document.getElementById('timer');
+  tt.className = 'time-text ' + cls;
+}
+
+function setStatus(text, cls) {
+  // used externally via updateUI
+}
+
+function tick() {
+  if (!running) return;
+  if (remaining > 0) {
+    remaining--;
+    updateUI();
+    timerId = setTimeout(tick, 1000);
+  } else {
+    finishCycle();
+  }
+}
+
+function toggle() {
+  if (running) { pause(); } else { start(); }
+}
+
+function start() {
+  running = true;
+  const btn = document.getElementById('btnStart');
+  btn.textContent = 'Pause';
+  btn.classList.add('pause');
+  // resume audio context on user gesture
+  if (actx.state === 'suspended') actx.resume();
+  timerId = setTimeout(tick, 1000);
+}
+
+function pause() {
+  running = false;
+  const btn = document.getElementById('btnStart');
+  btn.textContent = 'Start';
+  btn.classList.remove('pause');
+  if (timerId) { clearTimeout(timerId); timerId = null; }
+}
+
+function reset() {
+  pause();
+  working = true;
+  sessions = 0;
+  remaining = WORK;
+  document.getElementById('sessionCount').textContent = '0';
+  document.getElementById('cycleText').textContent = '1 / 4';
+  document.getElementById('history').innerHTML = '';
+  updateUI();
+}
+
+function skip() {
+  pause();
+  remaining = 0;
+  finishCycle();
+}
+
+function finishCycle() {
+  const completed = remaining === 0;
+
+  if (working) {
+    sessions++;
+    document.getElementById('sessionCount').textContent = sessions;
+    addDot();
+    if (completed) playSound();
+
+    if (sessions % PER_BLOCK === 0) {
+      working = false;
+      remaining = LONG;
+    } else {
+      working = false;
+      remaining = SHORT;
+    }
+  } else {
+    working = true;
+    remaining = WORK;
+    if (completed) playSound();
+  }
+
+  const pos = working
+    ? (sessions % PER_BLOCK) + 1
+    : ((sessions - 1 + PER_BLOCK) % PER_BLOCK) + 1;
+  document.getElementById('cycleText').textContent = pos + ' / ' + PER_BLOCK;
+
+  updateUI();
+}
+
+function addDot() {
+  const h = document.getElementById('history');
+  const dot = document.createElement('span');
+  dot.className = 'dot done';
+  h.appendChild(dot);
+}
+
+function togglePin() {
+  // 浏览器里无法真正置顶，用 alert 模拟提示
+  const pinned = document.getElementById('pinCb').checked;
+  document.title = pinned ? '📌 Pomodoro' : 'Pomodoro';
+}
+
+// init
+updateUI();
+</script>
+
+</body>
+</html>
